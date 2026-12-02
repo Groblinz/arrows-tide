@@ -308,7 +308,7 @@ const VIP_PLAYER_USERNAMES = [];    // например: ['some_user']
 const LEADERBOARD_API = 'https://xtrcjxljiiorlwgdlmtu.supabase.co/functions/v1/leaderboard';
 const LEADERBOARD_FETCH_LIMIT = 1000;
 const LEADERBOARD_TOP_SIZE = 10;
-const APP_BUILD_VERSION = '2026-11-25.9';
+const APP_BUILD_VERSION = '2026-12-02.2';
 
 /* ============ SAVE GAME ============ */
 const SAVE_KEY = 'arrowsTideSavedGame';
@@ -749,6 +749,7 @@ function applyGameState(s){
   maxComboThisGame = Number(s.maxComboThisGame) || 0;
   maxArrowLevelThisGame = Number(s.maxArrowLevelThisGame) || 1;
   rewardedThisGame = Number(s.rewardedThisGame) || 0;
+  resetSubmitTracking();
   gameOver = false;
   anim = {active:false};
   targeting = null;
@@ -1204,7 +1205,7 @@ let leaderboardMetric = 'score';
 let leaderboardPeriod = 'day';
 let leaderboardRequestId = 0;
 
-async function leaderboardRequest(action, metric = 'score', period = 'day', stats = null) {
+async function leaderboardRequest(action, metric = 'score', period = 'day', stats = null, opts = null) {
   const initData = window.Telegram?.WebApp?.initData;
   if (!initData) throw new Error('Открой игру через Telegram — данные авторизации недоступны.');
 
@@ -1226,7 +1227,8 @@ async function leaderboardRequest(action, metric = 'score', period = 'day', stat
     response = await fetch(LEADERBOARD_API, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      keepalive: !!(opts && opts.keepalive)   // запрос доживёт, даже если приложение свернули
     });
   } catch (_) {
     const err = new Error('Нет соединения с сервером.');
@@ -1274,6 +1276,8 @@ async function renderLeaderboard(){
 
   list.innerHTML = '<li>Загрузка результатов...</li>';
   try {
+    // место игрока запрашиваем параллельно с топом; ошибка не должна ломать таблицу
+    const rankPromise = leaderboardRequest('rank', requestedMetric, requestedPeriod).catch(() => null);
     const result = await leaderboardRequest('top', requestedMetric, requestedPeriod);
     if (requestId !== leaderboardRequestId ||
         requestedMetric !== leaderboardMetric || requestedPeriod !== leaderboardPeriod) return;
@@ -1326,22 +1330,19 @@ async function renderLeaderboard(){
     const topSlice = rows.slice(0, LEADERBOARD_TOP_SIZE);
     topSlice.forEach((r, i) => list.appendChild(makeRow(r, i + 1)));
 
-    let myIndex = -1;
-    if(myUsername || myId){
-      myIndex = rows.findIndex(isMe);
-    }
+    const myIndex = (myUsername || myId) ? rows.findIndex(isMe) : -1;
 
-    if(myIndex >= LEADERBOARD_TOP_SIZE){
+    // игрок не в топе — показываем его реальное место (отдельный запрос 'rank')
+    if(myIndex === -1 && (myUsername || myId)){
+      const rankResult = await rankPromise;
+      if (requestId !== leaderboardRequestId ||
+          requestedMetric !== leaderboardMetric || requestedPeriod !== leaderboardPeriod) return;
+
       const sep = document.createElement('li');
       sep.className = 'lb-separator';
       sep.textContent = '· · ·';
       list.appendChild(sep);
-      list.appendChild(makeRow(rows[myIndex], myIndex + 1));
-    } else if(myIndex === -1 && (myUsername || myId)){
-      const sep = document.createElement('li');
-      sep.className = 'lb-separator';
-      sep.textContent = '· · ·';
-      list.appendChild(sep);
+
       const li = document.createElement('li');
       li.className = 'is-me';
       const left = document.createElement('span');
@@ -1349,8 +1350,13 @@ async function renderLeaderboard(){
       const displayName = tgUser
         ? [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || tgUser.username || 'Вы'
         : 'Вы';
-      left.textContent = 'Вы: ' + displayName;
-      right.textContent = 'вне топа';
+      if(rankResult && rankResult.rank != null){
+        left.textContent = rankResult.rank + '. ' + displayName;
+        right.textContent = formatValue(rankResult.best_value);
+      } else {
+        left.textContent = 'Вы: ' + displayName;
+        right.textContent = rankResult ? 'нет результата' : 'вне топа';
+      }
       li.appendChild(left);
       li.appendChild(right);
       list.appendChild(li);
@@ -1395,18 +1401,38 @@ async function flushPendingScores(){
     }
   } finally { flushingScores = false; }
 }
-async function submitLeaderboardScore(){
+/* Что уже отправлено за текущую игру — чтобы не слать одно и то же при каждом сворачивании. */
+let currentGameId = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+let lastSubmitted = { score: 0, maxCombo: 0, maxArrowLevel: 1 };
+function resetSubmitTracking(){
+  currentGameId = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  lastSubmitted = { score: 0, maxCombo: 0, maxArrowLevel: 1 };
+}
+function queuePendingScore(stats){
+  const list = loadPendingScores();
+  const entry = { ...stats, gameId: currentGameId, ts: Date.now() };
+  const i = list.findIndex(x => x && x.gameId === currentGameId);
+  if(i >= 0) list[i] = entry; else list.push(entry);   // одна запись на игру, самая свежая
+  savePendingScores(list);
+}
+// final=true — игра окончена; final=false — приложение свернули, игра продолжается
+async function submitLeaderboardScore(final = true){
   trackMaxArrowLevel();
   const stats = { score, maxCombo: maxComboThisGame, maxArrowLevel: maxArrowLevelThisGame };
+  if(!final){
+    if(gameOver || stats.score <= 0) return;
+    if(stats.score <= lastSubmitted.score &&
+       stats.maxCombo <= lastSubmitted.maxCombo &&
+       stats.maxArrowLevel <= lastSubmitted.maxArrowLevel) return;   // ничего нового
+  }
+  lastSubmitted = { ...stats };
   try {
-    await leaderboardRequest('submit', 'score', 'day', stats);
+    await leaderboardRequest('submit', 'score', 'day', stats, { keepalive: !final });
     flushPendingScores();   // сеть есть — заодно отправим то, что копилось
   } catch (error) {
     console.error('[Leaderboard] Submit failed:', error);
     if(error.retryable && window.Telegram?.WebApp?.initData){
-      const list = loadPendingScores();
-      list.push({ ...stats, ts: Date.now() });
-      savePendingScores(list);
+      queuePendingScore(stats);
     }
   }
 }
@@ -2435,10 +2461,12 @@ document.addEventListener('visibilitychange', () => {
     checkForGameUpdate();
   } else {
     saveGameState();
+    submitLeaderboardScore(false);   // публикуем текущий счёт, игра не заканчивается
   }
 });
 window.addEventListener('focus', checkForGameUpdate);
-window.addEventListener('pagehide', () => { saveGameState(); });
+window.addEventListener('pagehide', () => { saveGameState(); submitLeaderboardScore(false); });
+try { window.Telegram?.WebApp?.onEvent('deactivated', () => { saveGameState(); submitLeaderboardScore(false); }); } catch(e){}
 setTimeout(checkForGameUpdate, 12000);
 setInterval(checkForGameUpdate, 90000);
 
@@ -2451,6 +2479,7 @@ function init(){
   comboStreak = 0;
   maxComboThisGame = 0;
   maxArrowLevelThisGame = 1;
+  resetSubmitTracking();
   anim = {active:false};
   dailyNew = refreshDaily();
   gameDayKey = dailyState.day;
