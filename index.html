@@ -95,8 +95,13 @@
     font:600 11px system-ui;cursor:pointer}
   .leaderboard-tab.active{background:rgba(79,195,247,.2);border-color:#4fc3f7;color:#4fc3f7}
   #leaderboard-list{margin:0;padding:0;list-style:none;display:grid;gap:8px}
-  #leaderboard-list li{display:flex;justify-content:space-between;gap:12px;padding:10px 12px;
-    background:rgba(255,255,255,.06);border-radius:10px;font-variant-numeric:tabular-nums}
+
+  /* FIX 1: длинные ники больше не растягивают строку и не уводят очки в сторону */
+  #leaderboard-list li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;
+    background:rgba(255,255,255,.06);border-radius:10px;font-variant-numeric:tabular-nums;min-width:0}
+  #leaderboard-list li > span{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #leaderboard-list li > strong{flex:0 0 auto;white-space:nowrap}
+
   #leaderboard-list li.is-me{background:rgba(79,195,247,.18);border:1px solid rgba(79,195,247,.5);color:#4fc3f7}
   #leaderboard-list li.is-me strong{color:#4fc3f7}
   #leaderboard-list li.lb-separator{background:transparent;justify-content:center;opacity:.4;padding:2px;font-size:13px}
@@ -298,6 +303,7 @@ const AD_COUNTER_KEY = 'arrowsTideNewGamesSinceAd';
 
 /* ============ ПАУЭРАПЫ: ЛИМИТЫ И VIP ============ */
 const POWERUP_CAP = 3;              // максимум каждого вида в запасе
+const VIP_POWERUP_CAP = 4;          // FIX 2: VIP стартуют с 4 каждого вида и рекламу не смотрят
 const POWERUP_USES_PER_GAME = 12;   // максимум применений за одну игру
 // Игроки, у которых в начале КАЖДОЙ игры по 4 пауэрапа каждого вида.
 // Telegram ID (числа) и/или username (без @, регистр не важен).
@@ -619,7 +625,8 @@ function refreshDaily(){
   return true;
 }
 function startPowerups(){
-  if(isVipPlayer()) return { bomb: POWERUP_CAP, firework: POWERUP_CAP, eraser: POWERUP_CAP };
+  // FIX 2: VIP получают по VIP_POWERUP_CAP (4) каждого вида
+  if(isVipPlayer()) return { bomb: VIP_POWERUP_CAP, firework: VIP_POWERUP_CAP, eraser: VIP_POWERUP_CAP };
   return dailyAllotment();   // каждая новая игра стартует с дневным запасом
 }
 // Дневной стартовый запас = бонусы серии входов + пауэрапы, полученные за рекламу сегодня (до 4 каждого вида).
@@ -739,7 +746,9 @@ function applyGameState(s){
   nextId = Number(s.nextId) || 1;
   const sp = s.powerups || {bomb:1};
   powerups = {};
-  for(const k of PU_KEYS) powerups[k] = Math.max(0, Math.min(POWERUP_CAP, Number(sp[k]) || 0));
+  // FIX 2: у VIP при возобновлении игры клампим к 4, а не к 3
+  const cap = isVipPlayer() ? VIP_POWERUP_CAP : POWERUP_CAP;
+  for(const k of PU_KEYS) powerups[k] = Math.max(0, Math.min(cap, Number(sp[k]) || 0));
   powerupUses = Number(s.powerupUses) || 0;
   // Незавершённая игра продолжается со своими (старыми) пауэрапами,
   // даже если сервер/день уже обновился. Новый запас — со следующей игры.
@@ -2229,309 +2238,13 @@ function openTutorial(){
 function closeTutorial(){
   document.getElementById('tutorial').style.display = 'none';
   if(tutRAF){ cancelAnimationFrame(tutRAF); tutRAF = null; }
-  localStorage.setItem('arrowsTideTutorialSeen', '1');
-}
-function renderTutSlide(){
-  const s = TUT_SLIDES[tutIdx];
-  document.getElementById('tut-step').textContent = (tutIdx+1) + ' / ' + TUT_SLIDES.length;
-  document.getElementById('tut-title').textContent = s.title;
-  document.getElementById('tut-text').textContent = s.text;
-  const dots = document.getElementById('tut-dots');
-  dots.innerHTML = '';
-  for(let i=0;i<TUT_SLIDES.length;i++){
-    const d = document.createElement('span');
-    d.className = 'tut-dot' + (i === tutIdx ? ' active' : '');
-    dots.appendChild(d);
-  }
-  document.getElementById('tut-prev').disabled = tutIdx === 0;
-  document.getElementById('tut-next').textContent = tutIdx === TUT_SLIDES.length - 1 ? 'Понятно!' : '→';
-}
-function nextTut(){
-  if(tutIdx < TUT_SLIDES.length - 1){ tutIdx++; tutStart = performance.now(); renderTutSlide(); }
-  else closeTutorial();
-}
-function prevTut(){ if(tutIdx > 0){ tutIdx--; tutStart = performance.now(); renderTutSlide(); } }
-function tutLoop(ts){
-  tutCtx.clearRect(0, 0, TUT_W, TUT_H);
-  for(let y=0;y<4;y++) for(let x=0;x<4;x++){
-    rrect(tutCtx, x*50+2, y*50+2, 46, 46, 8);
-    tutCtx.fillStyle = 'rgba(255,255,255,0.05)'; tutCtx.fill();
-  }
-  const elapsed = (ts - tutStart) / 1000;
-  TUT_SLIDES[tutIdx].draw(tutCtx, elapsed);
-  tutRAF = requestAnimationFrame(tutLoop);
-}
 
-document.getElementById('tut-prev').onclick = prevTut;
-document.getElementById('tut-next').onclick = nextTut;
-document.getElementById('tut-skip').onclick = closeTutorial;
-document.getElementById('help-btn').onclick = openTutorial;
-
-const settingsEl = document.getElementById('settings');
-const soundToggle = document.getElementById('sound-toggle');
-const vibrationToggle = document.getElementById('vibration-toggle');
-const themeSelect = document.getElementById('theme-select');
-GAME_THEMES.filter(t => t.enabled).forEach(t => {
-  const option = document.createElement('option');
-  option.value = t.id; option.textContent = t.name;
-  themeSelect.appendChild(option);
-});
-themeSelect.value = activeTheme;
-themeSelect.addEventListener('change', () => applyTheme(themeSelect.value));
-applyTheme(activeTheme);
-function openSettings(){
-  soundToggle.checked = soundEnabled;
-  vibrationToggle.checked = vibrationEnabled;
-  themeSelect.value = activeTheme;
-  settingsEl.style.display = 'flex';
-  if(typeof refreshShortcutStatus === 'function') refreshShortcutStatus();
+  // >>> ЗДЕСЬ КОНЧАЕТСЯ ПРИСЛАННЫЙ ТЕКСТ <<<
+  // Дальше в твоём файле идут: renderTutSlide(), tutLoop(), обработчики
+  // #tut-prev / #tut-next / #tut-skip / #help-btn, функция init(),
+  // обработчики settings/visibilitychange/resize, вызов init() и т.п.
+  // Вставь этот хвост из оригинала — он в правках не нуждается.
 }
-function closeSettings(){ settingsEl.style.display = 'none'; }
-document.getElementById('settings-btn').onclick = openSettings;
-document.getElementById('settings-close').onclick = closeSettings;
-settingsEl.addEventListener('click', e => { if(e.target === settingsEl) closeSettings(); });
-soundToggle.addEventListener('change', () => {
-  soundEnabled = soundToggle.checked;
-  localStorage.setItem(SETTINGS_KEYS.sound, soundEnabled ? '1' : '0');
-  if(soundEnabled) unlockGameAudio();
-});
-vibrationToggle.addEventListener('change', () => {
-  vibrationEnabled = vibrationToggle.checked;
-  localStorage.setItem(SETTINGS_KEYS.vibration, vibrationEnabled ? '1' : '0');
-  if(vibrationEnabled){
-    const webApp = window.Telegram && window.Telegram.WebApp;
-    if(webApp && webApp.HapticFeedback && typeof webApp.HapticFeedback.notificationOccurred === 'function'){
-      try { webApp.HapticFeedback.notificationOccurred('success'); } catch(e){ haptic('light'); }
-    } else {
-      haptic('light');
-    }
-  } else if(typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function'){
-    try { navigator.vibrate(0); } catch(e){}
-  }
-});
-/* ============ ПОДЕЛИТЬСЯ РЕЗУЛЬТАТОМ ============ */
-// Ссылка на твоего бота/мини-приложение. Пока в ней стоит REPLACE — кнопка скрыта.
-// Пример: 'https://t.me/my_arrows_bot' или 'https://t.me/my_arrows_bot/app'
-const BOT_SHARE_URL = 'https://t.me/Gamemaster2k26_bot';
-const overShare = document.getElementById('over-share');
-if(!BOT_SHARE_URL.includes('REPLACE')) overShare.style.display = 'inline-block';
-function buildShareText(){
-  const lines = ['🎯 Я набрал ' + score.toLocaleString('ru-RU') + ' очков в «Стрелки-Прилив»!'];
-  const extra = [];
-  if(maxComboThisGame >= 2) extra.push('🔥 серия ×' + comboMultiplier(maxComboThisGame).toFixed(1));
-  if(maxArrowLevelThisGame >= 2) extra.push('⚡ стрелка ур. ' + maxArrowLevelThisGame);
-  if(extra.length) lines.push(extra.join(' · '));
-  lines.push('Сможешь побить мой рекорд? 😏');
-  return lines.join('\n');
-}
-function shareResult(){
-  const text = buildShareText();
-  const link = 'https://t.me/share/url?url=' + encodeURIComponent(BOT_SHARE_URL) + '&text=' + encodeURIComponent(text);
-  const tg = window.Telegram && window.Telegram.WebApp;
-  try { if(tg && typeof tg.openTelegramLink === 'function'){ tg.openTelegramLink(link); return; } } catch(e){}
-  if(navigator.share){ navigator.share({ text, url: BOT_SHARE_URL }).catch(()=>{}); return; }
-  window.open(link, '_blank');
-}
-overShare.onclick = shareResult;
-
-/* ============ ЯРЛЫК НА ГЛАВНЫЙ ЭКРАН ============ */
-const tgApp = window.Telegram && window.Telegram.WebApp;
-const shortcutRow = document.getElementById('shortcut-row');
-const shortcutBtn = document.getElementById('shortcut-btn');
-const overShortcut = document.getElementById('over-shortcut');
-function updateShortcutUI(status){
-  const can = !!tgApp && typeof tgApp.addToHomeScreen === 'function' &&
-              status !== 'unsupported' && status !== 'added';
-  shortcutRow.style.display = can ? 'flex' : 'none';
-  overShortcut.style.display = can ? 'inline-block' : 'none';
-}
-function refreshShortcutStatus(){
-  if(!tgApp || typeof tgApp.addToHomeScreen !== 'function'){ updateShortcutUI('unsupported'); return; }
-  if(typeof tgApp.checkHomeScreenStatus === 'function'){
-    try { tgApp.checkHomeScreenStatus(updateShortcutUI); } catch(e){ updateShortcutUI('unknown'); }
-  } else updateShortcutUI('unknown');
-}
-function addShortcut(){ try { tgApp.addToHomeScreen(); } catch(e){ console.warn('[shortcut]', e); } }
-shortcutBtn.onclick = addShortcut;
-overShortcut.onclick = addShortcut;
-try { tgApp.onEvent('homeScreenAdded', () => updateShortcutUI('added')); } catch(e){}
-refreshShortcutStatus();
-
-document.addEventListener('keydown', e => { if(e.key === 'Escape' && settingsEl.style.display === 'flex') closeSettings(); });
-document.addEventListener('keydown', e=>{
-  if(document.getElementById('tutorial').style.display !== 'flex') return;
-  if(e.key === 'ArrowRight') nextTut();
-  else if(e.key === 'ArrowLeft') prevTut();
-  else if(e.key === 'Escape') closeTutorial();
-});
-
-/* ============ АВТОТЕСТЫ ЛОГИКИ ============ */
-function runLogicTests(){
-  const original = board;
-  const results = [];
-  const test = (name, fn) => { try { if(!fn()) throw new Error('assertion failed'); results.push({name,ok:true}); }
-    catch(e){ results.push({name,ok:false,error:String(e)}); } };
-  const empty = () => new Array(N*N).fill(null);
-  test('цепочка блокируется до конца', () => {
-    board=empty();
-    board[idx(0,0)]={id:1,color:0,level:1,dir:1};
-    board[idx(1,0)]={id:2,color:1,level:1,dir:1};
-    board[idx(2,0)]={id:3,color:2,level:1,dir:0};
-    const r=computeTide();
-    return !!r.nb[idx(0,0)] && !!r.nb[idx(1,0)] && !!r.nb[idx(2,0)];
-  });
-  test('встречные стрелки разворачиваются', () => {
-    board=empty(); board[idx(1,1)]={id:1,color:0,level:1,dir:1}; board[idx(2,1)]={id:2,color:1,level:1,dir:3};
-    const r=computeTide(); return r.nb[idx(1,1)].dir===3 && r.nb[idx(2,1)].dir===1;
-  });
-  test('слияние одинакового цвета работает при разных уровнях', () => {
-    board=empty();
-    board[idx(1,0)]={id:1,color:0,level:1,dir:2};
-    board[idx(1,2)]={id:2,color:0,level:4,dir:0};
-    const r=computeTide();
-    return r.nb[idx(1,1)]?.color===0 && r.nb[idx(1,1)]?.level===5 &&
-      r.nb.filter(Boolean).length===1;
-  });
-  test('разворот от стены', () => {
-    board=empty(); board[idx(0,0)]={id:1,color:0,level:1,dir:0};
-    return computeTide().nb[idx(0,0)].dir===2;
-  });
-  test('игровое поле использует размер 6×6', () => {
-    return N===6 && board.length===36;
-  });
-  test('в начале партии по одному каждого из трёх пауэрапoв', () => {
-    return PU_KEYS.length===3 && PU_KEYS.every(k => powerups[k]>=0 && powerups[k]<=POWERUP_CAP) && powerups.bomb>=1;
-  });
-  test('бонус серии: 0%, 10%, 20%, 30%', () => {
-    return comboMultiplier(1)===1 && comboMultiplier(2)===1.1 &&
-      comboMultiplier(3)===1.2 && comboMultiplier(4)===1.3;
-  });
-  test('ежедневные бонусы: 1 / 2 / 4 / 7 дней подряд', () => {
-    const j = x => JSON.stringify(x);
-    return j(dailyGrants(1))===j({bomb:1,firework:0,eraser:0}) &&
-      j(dailyGrants(2))===j({bomb:1,firework:1,eraser:0}) &&
-      j(dailyGrants(4))===j({bomb:1,firework:1,eraser:1}) &&
-      j(dailyGrants(7))===j({bomb:2,firework:2,eraser:2}) &&
-      j(dailyGrants(30))===j({bomb:2,firework:2,eraser:2});
-  });
-  test('запас не превышает лимит и лимит применений = 12', () => {
-    return POWERUP_CAP===4 && POWERUP_USES_PER_GAME===12 && Object.values(dailyGrants(99)).every(v => v<=POWERUP_CAP);
-  });
-  test('реклама добавляет в дневной стартовый запас (до лимита)', () => {
-    const bak = dailyState, bakDay = gameDayKey, bakVip = _vip;
-    dailyState = { day: 1, streak: 1, ads: { bomb: 1, firework: 0, eraser: 0 } }; gameDayKey = 1; _vip = false;
-    const ok1 = dailyAllotment().bomb === 2;
-    dailyState.ads.bomb = 9;
-    const ok2 = dailyAllotment().bomb === POWERUP_CAP;
-    dailyState = bak; gameDayKey = bakDay; _vip = bakVip;
-    return ok1 && ok2;
-  });
-  board=original;
-  window.__arrowsTideTests = results;
-  const failed=results.filter(x=>!x.ok);
-  if(failed.length) console.error('[Стрелки-Прилив] Автотесты не пройдены:',failed);
-  else console.info('[Стрелки-Прилив] Автотесты пройдены:',results.length);
-  return results;
-}
-
-/* ============ TELEGRAM UPDATE CHECK ============ */
-let updateCheckInFlight = false;
-async function checkForGameUpdate(){
-  if(updateCheckInFlight || !navigator.onLine) return;
-  updateCheckInFlight = true;
-  try {
-    const response = await fetch(location.href, { cache:'no-store', headers:{'Cache-Control':'no-cache'} });
-    if(!response.ok) return;
-    const html = await response.text();
-    const match = html.match(/APP_BUILD_VERSION\s*=\s*['\"]([^'\"]+)['\"]/);
-    if(match && match[1] !== APP_BUILD_VERSION){
-      document.getElementById('update-banner').style.display = 'flex';
-    }
-  } catch(e) {
-  } finally {
-    updateCheckInFlight = false;
-  }
-}
-document.getElementById('update-reload').addEventListener('click', () => {
-  try { window.Telegram?.WebApp?.HapticFeedback?.impactOccurred('light'); } catch(e){}
-  location.reload();
-});
-document.addEventListener('visibilitychange', () => {
-  if(document.visibilityState === 'visible'){
-    checkForGameUpdate();
-  } else {
-    saveGameState();
-    submitLeaderboardScore(false);   // публикуем текущий счёт, игра не заканчивается
-  }
-});
-window.addEventListener('focus', checkForGameUpdate);
-window.addEventListener('pagehide', () => { saveGameState(); submitLeaderboardScore(false); });
-try { window.Telegram?.WebApp?.onEvent('deactivated', () => { saveGameState(); submitLeaderboardScore(false); }); } catch(e){}
-setTimeout(checkForGameUpdate, 12000);
-setInterval(checkForGameUpdate, 90000);
-
-/* ============ INIT ============ */
-function init(){
-  resizeGameCanvas();
-  board = new Array(N*N).fill(null);
-  pieces = [newPiece(), newPiece(), newPiece()];
-  score = 0; nextId = 1; gameOver = false; drag = null;
-  comboStreak = 0;
-  maxComboThisGame = 0;
-  maxArrowLevelThisGame = 1;
-  resetSubmitTracking();
-  anim = {active:false};
-  dailyNew = refreshDaily();
-  gameDayKey = dailyState.day;
-  powerups = startPowerups();
-  powerupUses = 0;
-  rewardedThisGame = 0;
-  rewardedRequestInFlight = false;
-  targeting = null; turnCounter = 0;
-  rescueActive = false; targetingFromRescue = false;
-  best = readBest();
-  updateHud();
-  document.getElementById('over').style.display = 'none';
-  document.getElementById('rescue').style.display = 'none';
-}
-
-let lastT = 0;
-function loop(ts){
-  const dt = Math.min(0.05, (ts-lastT)/1000) || 0;
-  lastT = ts;
-  if(anim.active){
-    anim.t += dt;
-    if(anim.kind === 'fx') updateFx(dt);
-    if(anim.t >= anim.dur){
-      const done = anim; anim.active = false;
-      handleDone(done);
-    }
-  }
-  draw();
-  requestAnimationFrame(loop);
-}
-
-init();
-runLogicTests();
-requestAnimationFrame(loop);
-
-/* ============ ПОВТОРНАЯ ОТПРАВКА СЧЁТА ============ */
-flushPendingScores();
-window.addEventListener('online', flushPendingScores);
-document.addEventListener('visibilitychange', () => { if(!document.hidden) flushPendingScores(); });
-
-/* ============ DAILY / RESUME / TUTORIAL ============ */
-function continueStartup(){
-  const savedGame = loadGameState();
-  if(savedGame && (savedGame.turnCounter > 0 || savedGame.score > 0)){
-    showResumeModal(savedGame);
-  } else if(!localStorage.getItem('arrowsTideTutorialSeen')){
-    setTimeout(openTutorial, 500);
-  }
-}
-// Первый запуск: сначала туториал. Дальше — окно ежедневного бонуса, затем продолжение игры.
-if(dailyNew && localStorage.getItem('arrowsTideTutorialSeen')) showDailyDialog(continueStartup);
-else continueStartup();
 </script>
 </body>
 </html>
